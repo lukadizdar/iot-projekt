@@ -1,0 +1,54 @@
+menu "Example Configuration"
+
+    config THINGSBOARD_MQTT_BROKER_URI
+        string "ThingsBoard MQTT broker URI"
+        default "mqtt://demo.thingsboard.io:1883"
+        help
+            URI to the ThingsBoard MQTT broker, for example:
+            mqtt://thingsboard.example.com:1883
+            mqtts://thingsboard.example.com:8883
+
+    config THINGSBOARD_ACCESS_TOKEN
+        string "ThingsBoard device access token"
+        default ""
+        help
+            Device access token from ThingsBoard. It is used as the MQTT username.
+
+    config THINGSBOARD_TELEMETRY_TOPIC
+        string "ThingsBoard telemetry topic"
+        default "v1/devices/me/telemetry"
+        help
+            MQTT topic used for ThingsBoard telemetry publishing.
+
+    config THINGSBOARD_GREENHOUSE_ID
+        string "Greenhouse ID"
+        default "plastenik-01"
+        help
+            Logical greenhouse identifier sent to ThingsBoard as a client attribute.
+
+    config THINGSBOARD_SENSOR_POSITION
+        string "Sensor position"
+        default "middle"
+        help
+            Sensor position in the greenhouse, sent to ThingsBoard as a client attribute.
+
+    config THINGSBOARD_CROP
+        string "Crop"
+        default "unknown"
+        help
+            Crop name sent to ThingsBoard as a client attribute.
+
+    config THINGSBOARD_LOCATION
+        string "Location"
+        default "unknown"
+        help
+            Greenhouse location sent to ThingsBoard as a client attribute.
+
+    config SHTC3_SAMPLE_PERIOD_SEC
+        int "SHTC3 telemetry interval in seconds"
+        default 10
+        range 5 3600
+        help
+            Default interval for SHTC3 reads and ThingsBoard telemetry publishing.
+
+endmenu
