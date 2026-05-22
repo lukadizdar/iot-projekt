@@ -11,6 +11,5 @@ typedef struct {
     float humidity;
 } iot_sensor_sample_t;
 
-void vTaskIotSensors(void *pvParameters);
 void vTaskShtc3(void *pvParameters);
 bool iot_sensors_set_sample_period(uint32_t seconds);

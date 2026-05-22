@@ -51,4 +51,20 @@ menu "Example Configuration"
         help
             Default interval for SHTC3 reads and ThingsBoard telemetry publishing.
 
+    config SHTC3_I2C_SDA_GPIO
+        int "SHTC3 I2C SDA GPIO"
+        default 8
+        range 0 48
+        help
+            GPIO used for SHTC3 I2C SDA on this ESP32-S3 board.
+            ESP32-S3-DevKitC-1 exposes GPIO8 on header J1.
+
+    config SHTC3_I2C_SCL_GPIO
+        int "SHTC3 I2C SCL GPIO"
+        default 9
+        range 0 48
+        help
+            GPIO used for SHTC3 I2C SCL on this ESP32-S3 board.
+            ESP32-S3-DevKitC-1 exposes GPIO9 on header J1.
+
 endmenu
