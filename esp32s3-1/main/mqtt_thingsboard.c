@@ -6,8 +6,10 @@
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -18,12 +20,19 @@
 
 #include "iot_sensors.h"
 #include "mqtt_thingsboard.h"
+#include "tb_provision.h"
 
 static const char *TAG = "thingsboard";
+
+#define TB_ACCESS_TOKEN_BUF_LEN 64
+#define TB_MQTT_AUTH_FAILURE_THRESHOLD 3
 
 static esp_mqtt_client_handle_t s_mqtt_client;
 static volatile bool s_mqtt_connected;
 static volatile uint32_t s_current_sample_period_sec = CONFIG_SHTC3_SAMPLE_PERIOD_SEC;
+static char s_access_token[TB_ACCESS_TOKEN_BUF_LEN];
+static volatile uint32_t s_consecutive_auth_failures;
+static volatile bool s_need_reprovision;
 
 #define THINGSBOARD_ATTRIBUTES_TOPIC "v1/devices/me/attributes"
 #define THINGSBOARD_RPC_REQUEST_TOPIC "v1/devices/me/rpc/request/+"
@@ -34,15 +43,33 @@ static volatile uint32_t s_current_sample_period_sec = CONFIG_SHTC3_SAMPLE_PERIO
 
 static void mqtt_publish_device_attributes(void)
 {
+    uint8_t mac[6] = {0};
+    esp_efuse_mac_get_default(mac);
+    char mac_str[18];
+    snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    char ssid[33] = "unknown";
+    wifi_ap_record_t ap_info = {0};
+    if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+        size_t ssid_len = strnlen((const char *)ap_info.ssid, sizeof(ap_info.ssid));
+        if (ssid_len >= sizeof(ssid)) {
+            ssid_len = sizeof(ssid) - 1;
+        }
+        memcpy(ssid, ap_info.ssid, ssid_len);
+        ssid[ssid_len] = '\0';
+    }
+
     char payload[256];
     int len = snprintf(payload, sizeof(payload),
-                       "{\"greenhouse_id\":\"%s\",\"sensor_position\":\"%s\","
-                       "\"crop\":\"%s\",\"location\":\"%s\",\"sensor_type\":\"SHTC3\","
+                       "{\"device_model\":\"%s\","
+                       "\"mac_address\":\"%s\","
+                       "\"wifi_ssid\":\"%s\","
+                       "\"sensor_type\":\"SHTC3\","
                        "\"firmware\":\"%s\"}",
-                       CONFIG_THINGSBOARD_GREENHOUSE_ID,
-                       CONFIG_THINGSBOARD_SENSOR_POSITION,
-                       CONFIG_THINGSBOARD_CROP,
-                       CONFIG_THINGSBOARD_LOCATION,
+                       CONFIG_DEVICE_MODEL,
+                       mac_str,
+                       ssid,
                        esp_get_idf_version());
     if (len < 0 || len >= sizeof(payload)) {
         ESP_LOGW(TAG, "Device attributes payload formatting failed");
@@ -204,6 +231,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     switch ((esp_mqtt_event_id_t)event_id) {
     case MQTT_EVENT_CONNECTED:
         s_mqtt_connected = true;
+        s_consecutive_auth_failures = 0;
         ESP_LOGI(TAG, "MQTT connected to ThingsBoard");
         esp_mqtt_client_subscribe(s_mqtt_client, THINGSBOARD_RPC_REQUEST_TOPIC, 1);
         esp_mqtt_client_subscribe(s_mqtt_client, THINGSBOARD_ATTRIBUTES_TOPIC, 1);
@@ -242,7 +270,14 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                      event->error_handle->esp_transport_sock_errno,
                      strerror(event->error_handle->esp_transport_sock_errno));
         } else if (event->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
-            ESP_LOGW(TAG, "MQTT connection refused: 0x%x", event->error_handle->connect_return_code);
+            s_consecutive_auth_failures++;
+            ESP_LOGW(TAG, "MQTT connection refused (%" PRIu32 "/%d): code=0x%x",
+                     s_consecutive_auth_failures, TB_MQTT_AUTH_FAILURE_THRESHOLD,
+                     event->error_handle->connect_return_code);
+            if (s_consecutive_auth_failures >= TB_MQTT_AUTH_FAILURE_THRESHOLD) {
+                ESP_LOGW(TAG, "Auth failure threshold reached; triggering token re-provisioning");
+                s_need_reprovision = true;
+            }
         } else {
             ESP_LOGW(TAG, "MQTT error type: 0x%x", event->error_handle->error_type);
         }
@@ -253,7 +288,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     }
 }
 
-static void mqtt_app_start(void)
+static void mqtt_app_start(const char *access_token)
 {
     const esp_mqtt_client_config_t mqtt_cfg = {
         .broker = {
@@ -261,7 +296,7 @@ static void mqtt_app_start(void)
             .verification.crt_bundle_attach = esp_crt_bundle_attach,
         },
         .credentials = {
-            .username = CONFIG_THINGSBOARD_ACCESS_TOKEN,
+            .username = access_token,
         },
     };
 
@@ -290,18 +325,18 @@ void vTaskMqtt(void *pvParameters)
 {
     QueueHandle_t sample_queue = (QueueHandle_t)pvParameters;
 
-    if (strlen(CONFIG_THINGSBOARD_ACCESS_TOKEN) == 0) {
-        ESP_LOGE(TAG, "ThingsBoard access token is empty. Set it in menuconfig.");
-        vTaskDelete(NULL);
-    }
-
     ESP_LOGI(TAG, "[APP] Startup..");
     ESP_LOGI(TAG, "[APP] Free memory: %" PRIu32 " bytes", esp_get_free_heap_size());
     ESP_LOGI(TAG, "[APP] IDF version: %s", esp_get_idf_version());
 
     esp_log_level_set("*", ESP_LOG_INFO);
 
-    ESP_ERROR_CHECK(nvs_flash_init());
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_err);
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
@@ -311,12 +346,46 @@ void vTaskMqtt(void *pvParameters)
         vTaskDelete(NULL);
     }
 
-    mqtt_app_start();
+    err = tb_provision_get_token(s_access_token, sizeof(s_access_token));
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to obtain ThingsBoard access token: %s", esp_err_to_name(err));
+        vTaskDelete(NULL);
+    }
+
+    mqtt_app_start(s_access_token);
 
     iot_sensor_sample_t latest_sample = {0};
     bool have_latest_sample = false;
 
     while (true) {
+        if (s_need_reprovision) {
+            ESP_LOGW(TAG, "Re-provisioning: tearing down MQTT client");
+            esp_mqtt_client_stop(s_mqtt_client);
+            esp_mqtt_client_destroy(s_mqtt_client);
+            s_mqtt_client = NULL;
+            s_mqtt_connected = false;
+
+            esp_err_t clr_err = tb_provision_clear_token();
+            if (clr_err != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to clear NVS token: %s", esp_err_to_name(clr_err));
+            }
+            memset(s_access_token, 0, sizeof(s_access_token));
+
+            esp_err_t prov_err = tb_provision_get_token(s_access_token, sizeof(s_access_token));
+            if (prov_err != ESP_OK) {
+                ESP_LOGE(TAG, "Re-provisioning failed: %s, retrying in 10s",
+                         esp_err_to_name(prov_err));
+                vTaskDelay(pdMS_TO_TICKS(10000));
+                continue;
+            }
+
+            s_consecutive_auth_failures = 0;
+            s_need_reprovision = false;
+            have_latest_sample = false;
+            mqtt_app_start(s_access_token);
+            continue;
+        }
+
         if (xQueueReceive(sample_queue, &latest_sample, pdMS_TO_TICKS(1000)) == pdTRUE) {
             have_latest_sample = true;
         }

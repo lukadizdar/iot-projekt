@@ -8,11 +8,21 @@ menu "Example Configuration"
             mqtt://thingsboard.example.com:1883
             mqtts://thingsboard.example.com:8883
 
-    config THINGSBOARD_ACCESS_TOKEN
-        string "ThingsBoard device access token"
+    config TB_PROVISION_KEY
+        string "ThingsBoard provisioning device key"
         default ""
         help
-            Device access token from ThingsBoard. It is used as the MQTT username.
+            Provisioning Device Key from the ThingsBoard device profile.
+            Used the first time the device boots; afterwards the auto-generated
+            access token is persisted to NVS and reused.
+
+    config TB_PROVISION_SECRET
+        string "ThingsBoard provisioning device secret"
+        default ""
+        help
+            Provisioning Device Secret from the ThingsBoard device profile.
+            Used the first time the device boots; afterwards the auto-generated
+            access token is persisted to NVS and reused.
 
     config THINGSBOARD_TELEMETRY_TOPIC
         string "ThingsBoard telemetry topic"
@@ -20,29 +30,14 @@ menu "Example Configuration"
         help
             MQTT topic used for ThingsBoard telemetry publishing.
 
-    config THINGSBOARD_GREENHOUSE_ID
-        string "Greenhouse ID"
-        default "plastenik-01"
+    config DEVICE_MODEL
+        string "Device model identifier"
+        default "ESP32-S3"
         help
-            Logical greenhouse identifier sent to ThingsBoard as a client attribute.
-
-    config THINGSBOARD_SENSOR_POSITION
-        string "Sensor position"
-        default "middle"
-        help
-            Sensor position in the greenhouse, sent to ThingsBoard as a client attribute.
-
-    config THINGSBOARD_CROP
-        string "Crop"
-        default "unknown"
-        help
-            Crop name sent to ThingsBoard as a client attribute.
-
-    config THINGSBOARD_LOCATION
-        string "Location"
-        default "unknown"
-        help
-            Greenhouse location sent to ThingsBoard as a client attribute.
+            Hardware identifier reported to ThingsBoard as a client attribute
+            (for example "ESP32-S3-NULA" or "ESP32-S3-DevKitC"). Operational
+            metadata (greenhouse, crop, location, ...) is managed server-side
+            and pushed back as ThingsBoard shared attributes.
 
     config SHTC3_SAMPLE_PERIOD_SEC
         int "SHTC3 telemetry interval in seconds"
