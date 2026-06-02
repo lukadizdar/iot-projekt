@@ -19,6 +19,7 @@
 #include "sdkconfig.h"
 
 #include "iot_sensors.h"
+#include "led_rgb.h"
 #include "mqtt_thingsboard.h"
 #include "tb_provision.h"
 
@@ -83,7 +84,7 @@ static void mqtt_publish_device_attributes(void)
 
 static void mqtt_request_shared_attributes(void)
 {
-    const char *payload = "{\"sharedKeys\":\"telemetry_interval_s\"}";
+    const char *payload = "{\"sharedKeys\":\"telemetry_interval_s,led_alarm\"}";
     int msg_id = esp_mqtt_client_publish(s_mqtt_client, THINGSBOARD_SHARED_ATTRIBUTES_REQUEST_TOPIC,
                                          payload, 0, 1, 0);
     ESP_LOGI(TAG, "ThingsBoard shared attributes request queued, msg_id=%d", msg_id);
@@ -171,6 +172,50 @@ static bool json_get_uint_after_key(const char *payload, int payload_len, const 
     return false;
 }
 
+static bool json_get_bool_after_key(const char *payload, int payload_len, const char *key, bool *value)
+{
+    size_t key_len = strlen(key);
+    if (payload_len < (int)key_len) {
+        return false;
+    }
+
+    for (int i = 0; i <= payload_len - (int)key_len; i++) {
+        if (strncmp(&payload[i], key, key_len) != 0) {
+            continue;
+        }
+
+        int pos = i + key_len;
+        while (pos < payload_len && payload[pos] != ':') {
+            pos++;
+        }
+        if (pos >= payload_len) {
+            return false;
+        }
+        pos++;
+
+        while (pos < payload_len && (payload[pos] == ' ' || payload[pos] == '\t' || payload[pos] == '"')) {
+            pos++;
+        }
+
+        if (pos + 4 <= payload_len && strncmp(&payload[pos], "true", 4) == 0) {
+            *value = true;
+            return true;
+        }
+        if (pos + 5 <= payload_len && strncmp(&payload[pos], "false", 5) == 0) {
+            *value = false;
+            return true;
+        }
+        if (pos < payload_len && (payload[pos] == '0' || payload[pos] == '1')) {
+            *value = (payload[pos] == '1');
+            return true;
+        }
+
+        return false;
+    }
+
+    return false;
+}
+
 static void mqtt_publish_rpc_response(const char *request_id, int request_id_len, bool success, uint32_t interval_s)
 {
     char topic[96];
@@ -216,10 +261,22 @@ static void mqtt_handle_rpc_request(const esp_mqtt_event_handle_t event, const c
 
 static void mqtt_handle_attribute_payload(const esp_mqtt_event_handle_t event, const char *payload)
 {
+    bool handled = false;
+
     uint32_t seconds = 0;
     if (json_get_uint_after_key(payload, event->data_len, "\"telemetry_interval_s\"", &seconds)) {
         (void)thingsboard_set_sample_period(seconds);
-    } else {
+        handled = true;
+    }
+
+    bool alarm = false;
+    if (json_get_bool_after_key(payload, event->data_len, "\"led_alarm\"", &alarm)) {
+        led_rgb_set_alarm(alarm);
+        ESP_LOGI(TAG, "led_alarm shared attribute = %s", alarm ? "true" : "false");
+        handled = true;
+    }
+
+    if (!handled) {
         ESP_LOGI(TAG, "ThingsBoard attributes received: %.*s", event->data_len, payload);
     }
 }
@@ -308,9 +365,16 @@ static void mqtt_app_start(const char *access_token)
 static void mqtt_publish_sample(const iot_sensor_sample_t *sample)
 {
     char payload[96];
-    int len = snprintf(payload, sizeof(payload),
+    int len;
+    if (sample->lux_valid) {
+        len = snprintf(payload, sizeof(payload),
+                       "{\"temperature\":%.2f,\"humidity\":%.2f,\"lux\":%.2f}",
+                       sample->temperature, sample->humidity, sample->lux);
+    } else {
+        len = snprintf(payload, sizeof(payload),
                        "{\"temperature\":%.2f,\"humidity\":%.2f}",
                        sample->temperature, sample->humidity);
+    }
     if (len < 0 || len >= sizeof(payload)) {
         ESP_LOGW(TAG, "Telemetry payload formatting failed");
         return;

@@ -9,6 +9,8 @@
 typedef struct {
     float temperature;
     float humidity;
+    float lux;       /* approximate ambient light from APDS-9960 (uncalibrated) */
+    bool lux_valid;  /* false when the APDS-9960 read failed or sensor absent */
 } iot_sensor_sample_t;
 
 void vTaskShtc3(void *pvParameters);
