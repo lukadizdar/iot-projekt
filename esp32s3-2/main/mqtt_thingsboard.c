@@ -365,9 +365,16 @@ static void mqtt_app_start(const char *access_token)
 static void mqtt_publish_sample(const iot_sensor_sample_t *sample)
 {
     char payload[96];
-    int len = snprintf(payload, sizeof(payload),
+    int len;
+    if (sample->lux_valid) {
+        len = snprintf(payload, sizeof(payload),
+                       "{\"temperature\":%.2f,\"humidity\":%.2f,\"lux\":%.2f}",
+                       sample->temperature, sample->humidity, sample->lux);
+    } else {
+        len = snprintf(payload, sizeof(payload),
                        "{\"temperature\":%.2f,\"humidity\":%.2f}",
                        sample->temperature, sample->humidity);
+    }
     if (len < 0 || len >= sizeof(payload)) {
         ESP_LOGW(TAG, "Telemetry payload formatting failed");
         return;
