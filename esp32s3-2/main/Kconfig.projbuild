@@ -62,23 +62,6 @@ menu "Example Configuration"
             GPIO used for SHTC3 I2C SCL on this ESP32-S3 board.
             ESP32-S3-DevKitC-1 exposes GPIO9 on header J1.
 
-    config APDS9960_I2C_SDA_GPIO
-        int "APDS-9960 I2C SDA GPIO"
-        default 10
-        range 0 48
-        help
-            GPIO used for the APDS-9960 ambient-light sensor I2C SDA. The sensor
-            runs on its own I2C controller (I2C_NUM_1), separate from the SHTC3
-            bus, so pick any free pin and set it to match your wiring.
-
-    config APDS9960_I2C_SCL_GPIO
-        int "APDS-9960 I2C SCL GPIO"
-        default 11
-        range 0 48
-        help
-            GPIO used for the APDS-9960 ambient-light sensor I2C SCL on the
-            dedicated I2C_NUM_1 bus. Set it to match your wiring.
-
     config LED_RGB_GPIO
         int "On-board WS2812 RGB LED GPIO"
         default 38

@@ -147,16 +147,13 @@ static esp_err_t shtc3_i2c_init(i2c_master_bus_handle_t *bus_handle, i2c_master_
 }
 
 /* ---- APDS-9960 ambient light (approximate lux) ----
- * Lives on its own I2C controller (I2C_NUM_1) and GPIO pair so it can be wired
- * independently from the SHTC3 bus. The sensor has no native lux output; we read
- * the RGBC channels and apply an empirical RGB->lux approximation that needs
- * per-installation calibration (gain/integration/cover glass all affect it).
+ * Shares the SHTC3 I2C bus (SDA=GPIO8, SCL=GPIO9); the two sensors have distinct
+ * addresses (SHTC3 0x70, APDS-9960 0x39) so they coexist on one bus. The sensor
+ * has no native lux output; we read the Clear/RGB channels and derive a relative
+ * light level (see the lux math below).
  */
 static const char *APDS_TAG = "apds9960";
 
-#define APDS_I2C_PORT I2C_NUM_1
-#define APDS_I2C_SDA_PIN ((gpio_num_t)CONFIG_APDS9960_I2C_SDA_GPIO)
-#define APDS_I2C_SCL_PIN ((gpio_num_t)CONFIG_APDS9960_I2C_SCL_GPIO)
 #define APDS_I2C_FREQ_HZ 100000
 #define APDS_I2C_TIMEOUT_MS 1000
 #define APDS_ADDR 0x39
@@ -196,16 +193,8 @@ static esp_err_t apds_read_reg(i2c_master_dev_handle_t dev_handle, uint8_t reg, 
     return i2c_master_transmit_receive(dev_handle, &reg, 1, buf, len, APDS_I2C_TIMEOUT_MS);
 }
 
-static esp_err_t apds_init(i2c_master_bus_handle_t *bus_handle, i2c_master_dev_handle_t *dev_handle)
+static esp_err_t apds_init(i2c_master_bus_handle_t bus_handle, i2c_master_dev_handle_t *dev_handle)
 {
-    const i2c_master_bus_config_t bus_config = {
-        .i2c_port = APDS_I2C_PORT,
-        .sda_io_num = APDS_I2C_SDA_PIN,
-        .scl_io_num = APDS_I2C_SCL_PIN,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
     const i2c_device_config_t dev_config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = APDS_ADDR,
@@ -213,8 +202,7 @@ static esp_err_t apds_init(i2c_master_bus_handle_t *bus_handle, i2c_master_dev_h
         .scl_wait_us = APDS_I2C_TIMEOUT_MS * 1000,
     };
 
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_config, bus_handle), APDS_TAG, "APDS I2C bus init failed");
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(*bus_handle, &dev_config, dev_handle), APDS_TAG, "APDS add device failed");
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bus_handle, &dev_config, dev_handle), APDS_TAG, "APDS add device failed");
 
     uint8_t id = 0;
     if (apds_read_reg(*dev_handle, APDS_REG_ID, &id, 1) == ESP_OK) {
@@ -287,12 +275,11 @@ void vTaskShtc3(void *pvParameters)
         vTaskDelete(NULL);
     }
 
-    /* APDS-9960 is optional: if it fails to init we keep publishing temp/humidity. */
-    i2c_master_bus_handle_t apds_bus_handle = NULL;
+    /* APDS-9960 shares the SHTC3 bus; optional, temp/humidity still flow if it fails. */
     i2c_master_dev_handle_t apds_dev_handle = NULL;
-    bool apds_ready = (apds_init(&apds_bus_handle, &apds_dev_handle) == ESP_OK);
+    bool apds_ready = (apds_init(bus_handle, &apds_dev_handle) == ESP_OK);
     if (apds_ready) {
-        ESP_LOGI(APDS_TAG, "APDS-9960 task started on SDA=%d SCL=%d", APDS_I2C_SDA_PIN, APDS_I2C_SCL_PIN);
+        ESP_LOGI(APDS_TAG, "APDS-9960 on shared I2C bus (SDA=%d SCL=%d)", SHTC3_I2C_SDA_PIN, SHTC3_I2C_SCL_PIN);
     } else {
         ESP_LOGW(APDS_TAG, "APDS-9960 init failed; lux telemetry disabled");
     }
