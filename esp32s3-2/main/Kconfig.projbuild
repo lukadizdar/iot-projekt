@@ -62,4 +62,22 @@ menu "Example Configuration"
             GPIO used for SHTC3 I2C SCL on this ESP32-S3 board.
             ESP32-S3-DevKitC-1 exposes GPIO9 on header J1.
 
+    config LED_RGB_GPIO
+        int "On-board WS2812 RGB LED GPIO"
+        default 38
+        range 0 48
+        help
+            GPIO driving the addressable WS2812 RGB LED on the
+            ESP32-S3-DevKitC-1. This board's silkscreen marks it "RGB @ IO38";
+            some other revisions route it to GPIO48.
+
+    config LED_RGB_BRIGHTNESS
+        int "RGB LED brightness (0-255)"
+        default 40
+        range 1 255
+        help
+            Master brightness applied to the status LED. The WS2812 is very
+            bright at full scale, so the default is intentionally dim. Raise
+            for more visibility, lower to dim further.
+
 endmenu
