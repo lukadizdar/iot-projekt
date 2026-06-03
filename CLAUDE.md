@@ -16,6 +16,7 @@ Use Croatian for user-facing explanations unless the user asks otherwise. Keep a
 - `esp32s3-2/`: regular Espressif ESP32-S3-DevKitC-1 project.
 - `instructions.md`: original Croatian brief that drove the provisioning implementation. Treat as historical context, not a spec.
 - `alarm_plan.md`: design/how-to for the dynamic per-OPG temperature alarm threshold in ThingsBoard (`temperatureHighThreshold`). Server-side config, not firmware.
+- `thingsboard_info.md`: ThingsBoard-side reference for the companion web app — instance/customers (OPGs), assets (plasteniki), devices, the `ESP32 Plastenik Kontroler` device profile, alarm thresholds (`temperatureHighThreshold`, `humidityThresholdLow`, `humidityThresholdHigh`), the Root Rule Chain, and REST API recipes. Reflects the live ThingsBoard config (treat the TB UI/REST API as the source of truth).
 - `rgb-led-testing/`: scratch area for WS2812 LED experiments; not part of either firmware build.
 
 The two firmware projects now run the **same firmware**; the SHTC3 + APDS-9960 sensors and the RGB LED behave identically on both. They differ **only** in their `Kconfig.projbuild` — specifically the default `LED_RGB_GPIO` (the on-board RGB LED is wired to a different pin on each board). Everything else in `main/` is byte-for-byte equal.
@@ -72,7 +73,10 @@ Do not combine multiple greenhouse devices under one ThingsBoard token unless th
 - **Telemetry**: live measurements — `temperature`, `humidity`, and `lux` (the last only when the APDS-9960 read succeeds). Published to the configured telemetry topic.
 - **Client attributes** (published to `v1/devices/me/attributes` on each connect): hardware/runtime identity — `device_model`, `mac_address`, `wifi_ssid`, `sensor_type` (currently hard-coded `SHTC3`; the APDS-9960 is not yet reflected here), `firmware` (IDF version).
 - **Shared attributes** (server → device, requested on connect via `v1/devices/me/attributes/request/1` with `sharedKeys=telemetry_interval_s,led_alarm,humidity_alarm`): operational metadata such as `greenhouse_id`, `sensor_position`, `crop`, `location`, plus runtime knobs `telemetry_interval_s` (sample period), `led_alarm` (bool → temperature alarm) and `humidity_alarm` (bool → humidity alarm); the two alarm flags together drive the RGB status LED. Operational metadata is managed in ThingsBoard, not in firmware Kconfig.
-- **Server attributes (alarm thresholds)**: temperature alarm thresholds are configured in ThingsBoard, not in firmware. The key `temperatureHighThreshold` is set per **Device** (override) or per **Customer/OPG** (the OPG default) via *Devices/Customer → Attributes → Server attributes* (or a customer-scoped dashboard widget). The generic "High temperature" Device Profile alarm reads it as a dynamic value with `inherit` (device → customer → tenant → default 28); the clear condition uses `temperatureHighThresholdClear` (= threshold − 1). See `alarm_plan.md` for the full configuration.
+- **Server attributes (alarm thresholds)**: alarm thresholds are configured in ThingsBoard, not in firmware.
+  - **Temperature** — `temperatureHighThreshold` is set per **Device** (override) or per **Customer/OPG** (the OPG default) via *Devices/Customer → Attributes → Server attributes* (or a customer-scoped dashboard widget). The "High temperature" Device Profile alarm reads it as a dynamic value with `inherit` (device → customer → tenant → default 28); the clear condition uses `temperatureHighThresholdClear` (= threshold − 1). See `alarm_plan.md`.
+  - **Humidity** — `humidityThresholdLow` and `humidityThresholdHigh` (per **Device**, e.g. 45 / 60) bound the allowed range. The "Bad humidity" Device Profile alarm fires when `humidity < humidityThresholdLow` **or** `humidity > humidityThresholdHigh`, and clears once humidity is back inside the range.
+  - Live keys/values per device are documented in `thingsboard_info.md`.
 
 The MQTT client subscribes to:
 - `v1/devices/me/rpc/request/+` — RPC requests (responds on `v1/devices/me/rpc/response/<id>`).
@@ -87,7 +91,7 @@ Supported RPC methods:
 
 The on-device RGB LED is a pure display of server state — there is **no** temperature or humidity threshold logic in firmware:
 
-1. The Device Profile alarms fire server-side: "High temperature" using the dynamic `temperatureHighThreshold` (see `alarm_plan.md`), and "Bad humidity" when humidity leaves the configured range (server-side low/high thresholds, e.g. `humidityLowThreshold` / `humidityHighThreshold`).
+1. The Device Profile alarms fire server-side: "High temperature" using the dynamic `temperatureHighThreshold` (see `alarm_plan.md`), and "Bad humidity" when humidity leaves the configured range (server-side `humidityThresholdLow` / `humidityThresholdHigh` attributes, set per Device — e.g. 45 / 60).
 2. ThingsBoard rule chains reflect those alarms into the `led_alarm` (temperature) and `humidity_alarm` shared attributes (true on create, false on clear).
 3. The device receives `led_alarm` / `humidity_alarm` (on connect via the shared-attribute fetch, and on later pushes), calls `led_rgb_set_temp_alarm()` / `led_rgb_set_humidity_alarm()`, and the WS2812 shows the combined color: green (OK), red (temperature), blue (humidity), purple (both).
 
@@ -144,7 +148,7 @@ Common (both projects):
 - `LED_RGB_GPIO` — on-board WS2812 RGB LED pin. **This default differs per board** (e.g. 38 on the DevKitC-1) and is the only intended difference between the two projects.
 - `LED_RGB_BRIGHTNESS` — master brightness 1–255 (default 40; the WS2812 is very bright at full scale).
 
-Operational metadata (`greenhouse_id`, `sensor_position`, `crop`, `location`) and alarm thresholds (`temperatureHighThreshold`) are not configured in firmware; set them server-side in ThingsBoard as shared/server attributes.
+Operational metadata (`greenhouse_id`, `sensor_position`, `crop`, `location`) and alarm thresholds (`temperatureHighThreshold`, `humidityThresholdLow`, `humidityThresholdHigh`) are not configured in firmware; set them server-side in ThingsBoard as shared/server attributes.
 
 For iPhone hotspot testing, ESP32 may require 2.4 GHz compatibility mode. On iPhone, enable Personal Hotspot and Maximize Compatibility if connection fails.
 
