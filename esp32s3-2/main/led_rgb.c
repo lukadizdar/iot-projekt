@@ -17,13 +17,20 @@ static const char *LED_TAG = "led_rgb";
 #define LED_RGB_REFRESH_MS 200U
 #define LED_RGB_RMT_RESOLUTION_HZ (10 * 1000 * 1000) // 10 MHz, 0.1 us/tick
 
-// Alarm state pushed from ThingsBoard (via the led_alarm shared attribute).
-// The LED task polls this flag; no threshold logic lives on the device.
-static volatile bool s_alarm_active;
+// Alarm states pushed from ThingsBoard (via the led_alarm and humidity_alarm
+// shared attributes). The LED task polls these flags; no threshold logic
+// lives on the device.
+static volatile bool s_temp_alarm;
+static volatile bool s_humidity_alarm;
 
-void led_rgb_set_alarm(bool on)
+void led_rgb_set_temp_alarm(bool on)
 {
-    s_alarm_active = on;
+    s_temp_alarm = on;
+}
+
+void led_rgb_set_humidity_alarm(bool on)
+{
+    s_humidity_alarm = on;
 }
 
 // Scales a 0-255 color channel down to the configured brightness so the
@@ -64,19 +71,36 @@ void vTaskLedRgb(void *pvParameters)
 
     ESP_LOGI(LED_TAG, "RGB status LED on GPIO%d (brightness %u/255)", LED_RGB_GPIO, (unsigned)LED_RGB_BRIGHTNESS);
 
-    bool last_alarm = false;
+    bool last_temp = false;
+    bool last_humidity = false;
     bool first = true;
     for (;;) {
-        bool alarm = s_alarm_active;
-        if (first || alarm != last_alarm) {
-            if (alarm) {
-                led_strip_set_pixel(strip, 0, led_scale(255), 0, 0); // red
+        bool temp = s_temp_alarm;
+        bool humidity = s_humidity_alarm;
+        if (first || temp != last_temp || humidity != last_humidity) {
+            // Combine the two alarm flags into a single color:
+            //   none -> green, temp -> red, humidity -> blue, both -> purple.
+            uint8_t r = 0, g = 0, b = 0;
+            const char *label;
+            if (temp && humidity) {
+                r = led_scale(255);
+                b = led_scale(255); // purple
+                label = "ALARM temp+humidity (purple)";
+            } else if (temp) {
+                r = led_scale(255); // red
+                label = "ALARM temperature (red)";
+            } else if (humidity) {
+                b = led_scale(255); // blue
+                label = "ALARM humidity (blue)";
             } else {
-                led_strip_set_pixel(strip, 0, 0, led_scale(255), 0); // green
+                g = led_scale(255); // green
+                label = "OK (green)";
             }
+            led_strip_set_pixel(strip, 0, r, g, b);
             led_strip_refresh(strip);
-            ESP_LOGI(LED_TAG, "status -> %s", alarm ? "ALARM (red)" : "OK (green)");
-            last_alarm = alarm;
+            ESP_LOGI(LED_TAG, "status -> %s", label);
+            last_temp = temp;
+            last_humidity = humidity;
             first = false;
         }
         vTaskDelay(pdMS_TO_TICKS(LED_RGB_REFRESH_MS));

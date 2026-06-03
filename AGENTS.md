@@ -6,7 +6,7 @@ Shared instructions for Codex/Claude agents working anywhere under `/home/luka/r
 
 ## Project Context
 
-This repository contains ESP-IDF firmware projects for a smart agriculture / greenhouse system that reports sensor telemetry to ThingsBoard over MQTT. Each device auto-provisions with ThingsBoard on first boot, persists the assigned access token in NVS, and reuses it for telemetry afterwards. Temperature alarms (and the on-board RGB status LED) are driven server-side from ThingsBoard, not by on-device thresholds.
+This repository contains ESP-IDF firmware projects for a smart agriculture / greenhouse system that reports sensor telemetry to ThingsBoard over MQTT. Each device auto-provisions with ThingsBoard on first boot, persists the assigned access token in NVS, and reuses it for telemetry afterwards. Temperature and humidity alarms (and the on-board RGB status LED) are driven server-side from ThingsBoard, not by on-device thresholds.
 
 Use Croatian for user-facing explanations unless the user asks otherwise. Keep answers practical and concise.
 
@@ -27,8 +27,8 @@ Each subfolder is an independent ESP-IDF project. Run ESP-IDF commands from the 
 `main/`:
 - `app_main.c` — creates a 1-slot sample queue and spawns three tasks: `vTaskShtc3` (sensors), `vTaskMqtt` (network/ThingsBoard), `vTaskLedRgb` (status LED).
 - `iot_sensors.c/.h` — SHTC3 (temp/humidity) + APDS-9960 (approximate ambient light) drivers and `vTaskShtc3`. Sample struct is `iot_sensor_sample_t { temperature, humidity, lux, lux_valid }`. Exposes `iot_sensors_set_sample_period(seconds)`. I2C pins come from Kconfig (`CONFIG_SHTC3_I2C_SDA_GPIO`, `CONFIG_SHTC3_I2C_SCL_GPIO`; defaults 8/9) on **both** projects.
-- `led_rgb.c/.h` — on-board WS2812 RGB status LED task `vTaskLedRgb` and `led_rgb_set_alarm(bool)`. Green = OK, red = alarm. The alarm state is pushed from ThingsBoard via the `led_alarm` shared attribute; no threshold logic lives on the device. Uses the `espressif/led_strip` managed component (declared in `idf_component.yml`).
-- `mqtt_thingsboard.c/.h` — Wi-Fi up, NVS init, token acquisition, MQTT client, telemetry/attribute/RPC handling. Routes the `led_alarm` shared attribute to `led_rgb_set_alarm()`. Entry point `vTaskMqtt`.
+- `led_rgb.c/.h` — on-board WS2812 RGB status LED task `vTaskLedRgb` plus `led_rgb_set_temp_alarm(bool)` and `led_rgb_set_humidity_alarm(bool)`. Color shows the combined state: green = OK, red = temperature alarm, blue = humidity alarm, purple = both. The alarm states are pushed from ThingsBoard via the `led_alarm` (temperature) and `humidity_alarm` shared attributes; no threshold logic lives on the device. Uses the `espressif/led_strip` managed component (declared in `idf_component.yml`).
+- `mqtt_thingsboard.c/.h` — Wi-Fi up, NVS init, token acquisition, MQTT client, telemetry/attribute/RPC handling. Routes the `led_alarm` shared attribute to `led_rgb_set_temp_alarm()` and `humidity_alarm` to `led_rgb_set_humidity_alarm()`. Entry point `vTaskMqtt`.
 - `tb_provision.c/.h` — ThingsBoard device provisioning, NVS persistence. Public API: `tb_provision_get_token(buf, size)` and `tb_provision_clear_token()`.
 - `Kconfig.projbuild` — menuconfig options (see Menuconfig Checklist). This is the only file that differs between the two projects.
 - `idf_component.yml` — managed component manifest (includes `espressif/led_strip`).
@@ -71,7 +71,7 @@ Do not combine multiple greenhouse devices under one ThingsBoard token unless th
 
 - **Telemetry**: live measurements — `temperature`, `humidity`, and `lux` (the last only when the APDS-9960 read succeeds). Published to the configured telemetry topic.
 - **Client attributes** (published to `v1/devices/me/attributes` on each connect): hardware/runtime identity — `device_model`, `mac_address`, `wifi_ssid`, `sensor_type` (currently hard-coded `SHTC3`; the APDS-9960 is not yet reflected here), `firmware` (IDF version).
-- **Shared attributes** (server → device, requested on connect via `v1/devices/me/attributes/request/1` with `sharedKeys=telemetry_interval_s,led_alarm`): operational metadata such as `greenhouse_id`, `sensor_position`, `crop`, `location`, plus runtime knobs `telemetry_interval_s` (sample period) and `led_alarm` (bool → drives the RGB status LED). Operational metadata is managed in ThingsBoard, not in firmware Kconfig.
+- **Shared attributes** (server → device, requested on connect via `v1/devices/me/attributes/request/1` with `sharedKeys=telemetry_interval_s,led_alarm,humidity_alarm`): operational metadata such as `greenhouse_id`, `sensor_position`, `crop`, `location`, plus runtime knobs `telemetry_interval_s` (sample period), `led_alarm` (bool → temperature alarm) and `humidity_alarm` (bool → humidity alarm); the two alarm flags together drive the RGB status LED. Operational metadata is managed in ThingsBoard, not in firmware Kconfig.
 - **Server attributes (alarm thresholds)**: temperature alarm thresholds are configured in ThingsBoard, not in firmware. The key `temperatureHighThreshold` is set per **Device** (override) or per **Customer/OPG** (the OPG default) via *Devices/Customer → Attributes → Server attributes* (or a customer-scoped dashboard widget). The generic "High temperature" Device Profile alarm reads it as a dynamic value with `inherit` (device → customer → tenant → default 28); the clear condition uses `temperatureHighThresholdClear` (= threshold − 1). See `alarm_plan.md` for the full configuration.
 
 The MQTT client subscribes to:
@@ -83,13 +83,13 @@ Supported RPC methods:
 - `getTelemetryInterval` — returns current sample period.
 - `setTelemetryInterval` — updates the SHTC3 sample period (accepts the value either at top-level key `telemetry_interval_s` or under `params`). Bounded to `[5, 3600]` seconds.
 
-### RGB status LED & temperature alarm
+### RGB status LED & temperature / humidity alarms
 
-The on-device RGB LED is a pure display of server state — there is **no** temperature threshold logic in firmware:
+The on-device RGB LED is a pure display of server state — there is **no** temperature or humidity threshold logic in firmware:
 
-1. The Device Profile "High temperature" alarm fires server-side using the dynamic `temperatureHighThreshold` (see `alarm_plan.md`).
-2. A ThingsBoard rule chain reflects that alarm into the `led_alarm` shared attribute (true on create, false on clear).
-3. The device receives `led_alarm` (on connect via the shared-attribute fetch, and on later pushes), calls `led_rgb_set_alarm()`, and the WS2812 turns red (alarm) or green (OK).
+1. The Device Profile alarms fire server-side: "High temperature" using the dynamic `temperatureHighThreshold` (see `alarm_plan.md`), and "Bad humidity" when humidity leaves the configured range (server-side low/high thresholds, e.g. `humidityLowThreshold` / `humidityHighThreshold`).
+2. ThingsBoard rule chains reflect those alarms into the `led_alarm` (temperature) and `humidity_alarm` shared attributes (true on create, false on clear).
+3. The device receives `led_alarm` / `humidity_alarm` (on connect via the shared-attribute fetch, and on later pushes), calls `led_rgb_set_temp_alarm()` / `led_rgb_set_humidity_alarm()`, and the WS2812 shows the combined color: green (OK), red (temperature), blue (humidity), purple (both).
 
 Changing `temperatureHighThreshold` for one Device/Customer therefore only affects that entity's alarm and its LED — never other OPGs.
 
@@ -149,7 +149,7 @@ For iPhone hotspot testing, ESP32 may require 2.4 GHz compatibility mode. On iPh
 ## Coding Guidelines
 
 - Prefer the existing ESP-IDF style and current project structure.
-- Keep sensor acquisition in its own FreeRTOS task; keep MQTT/network handling in its own task; keep the LED in its own task. The SHTC3 task (producer) and MQTT task (consumer) hand off via the existing 1-slot queue (`xQueueOverwrite` from the producer, drop-on-stale on the consumer). The LED task takes no queue — it polls the alarm flag set by `led_rgb_set_alarm()`.
+- Keep sensor acquisition in its own FreeRTOS task; keep MQTT/network handling in its own task; keep the LED in its own task. The SHTC3 task (producer) and MQTT task (consumer) hand off via the existing 1-slot queue (`xQueueOverwrite` from the producer, drop-on-stale on the consumer). The LED task takes no queue — it polls the alarm flags set by `led_rgb_set_temp_alarm()` and `led_rgb_set_humidity_alarm()`.
 - Don't add managed components when a small local routine suffices. The WS2812 is the accepted exception: it uses `espressif/led_strip`. JSON parsing for ThingsBoard payloads is done with hand-rolled helpers (`json_get_string_after_key`, `json_get_uint_after_key`, `json_get_bool_after_key`, `json_payload_contains`) and JSON building with `snprintf` + a tiny `json_escape_into` — match this style unless the payload genuinely needs cJSON.
 - Don't remove working ThingsBoard / SHTC3 / APDS-9960 / RGB-LED / provisioning behavior while modifying unrelated code.
 - Don't revert user changes unless explicitly asked.
@@ -173,13 +173,14 @@ ThingsBoard attributes queued, ...
 ThingsBoard shared attributes request queued, ...
 ThingsBoard telemetry queued, ..., payload={"temperature":...,"humidity":...,"lux":...}
 ThingsBoard telemetry published, msg_id=...
-led_alarm shared attribute = true        (when an alarm is active)
-status -> ALARM (red) / status -> OK (green)
+led_alarm shared attribute = true        (when a temperature alarm is active)
+humidity_alarm shared attribute = true   (when a humidity alarm is active)
+status -> ALARM temperature (red) / ALARM humidity (blue) / ALARM temp+humidity (purple) / OK (green)
 ```
 
 Diagnosis hints:
 - Hang before "MQTT connected to ThingsBoard": Wi-Fi credentials, hotspot compatibility, or AP reachability. Not a ThingsBoard problem.
 - `APDS-9960 init failed; lux telemetry disabled`: light sensor absent or miswired. Temperature/humidity still publish without a `lux` field — not fatal.
-- LED never turns red on a real over-temperature: check the **server side** (Device Profile alarm + the rule chain that sets `led_alarm`), not the firmware — the device only mirrors `led_alarm`.
+- LED never changes color on a real over-temperature / over-humidity: check the **server side** (Device Profile alarms + the rule chains that set `led_alarm` / `humidity_alarm`), not the firmware — the device only mirrors those two shared attributes.
 - Repeated `MQTT connection refused`: bad/expired token. After 3 in a row, the firmware will wipe NVS and re-provision automatically; otherwise check `TB_PROVISION_KEY`/`SECRET` and that the device profile in ThingsBoard accepts provisioning.
 - `Provisioning rejected by server (status=...)`: provisioning key/secret mismatch or device-profile policy rejection — verify in the ThingsBoard UI.

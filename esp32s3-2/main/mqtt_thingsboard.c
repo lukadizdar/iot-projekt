@@ -84,7 +84,7 @@ static void mqtt_publish_device_attributes(void)
 
 static void mqtt_request_shared_attributes(void)
 {
-    const char *payload = "{\"sharedKeys\":\"telemetry_interval_s,led_alarm\"}";
+    const char *payload = "{\"sharedKeys\":\"telemetry_interval_s,led_alarm,humidity_alarm\"}";
     int msg_id = esp_mqtt_client_publish(s_mqtt_client, THINGSBOARD_SHARED_ATTRIBUTES_REQUEST_TOPIC,
                                          payload, 0, 1, 0);
     ESP_LOGI(TAG, "ThingsBoard shared attributes request queued, msg_id=%d", msg_id);
@@ -271,8 +271,15 @@ static void mqtt_handle_attribute_payload(const esp_mqtt_event_handle_t event, c
 
     bool alarm = false;
     if (json_get_bool_after_key(payload, event->data_len, "\"led_alarm\"", &alarm)) {
-        led_rgb_set_alarm(alarm);
+        led_rgb_set_temp_alarm(alarm);
         ESP_LOGI(TAG, "led_alarm shared attribute = %s", alarm ? "true" : "false");
+        handled = true;
+    }
+
+    bool humidity_alarm = false;
+    if (json_get_bool_after_key(payload, event->data_len, "\"humidity_alarm\"", &humidity_alarm)) {
+        led_rgb_set_humidity_alarm(humidity_alarm);
+        ESP_LOGI(TAG, "humidity_alarm shared attribute = %s", humidity_alarm ? "true" : "false");
         handled = true;
     }
 
