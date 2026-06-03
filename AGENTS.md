@@ -6,7 +6,7 @@ Shared instructions for Codex/Claude agents working anywhere under `/home/luka/r
 
 ## Project Context
 
-This repository contains ESP-IDF firmware projects for a smart agriculture / greenhouse system that reports sensor telemetry to ThingsBoard over MQTT. Each device auto-provisions with ThingsBoard on first boot, persists the assigned access token in NVS, and reuses it for telemetry afterwards. Temperature and humidity alarms (and the on-board RGB status LED) are driven server-side from ThingsBoard, not by on-device thresholds.
+This repository contains ESP-IDF firmware projects for a smart agriculture / greenhouse system that reports sensor telemetry to ThingsBoard over MQTT. Each device auto-provisions with ThingsBoard on first boot, persists the assigned access token in NVS, and reuses it for telemetry afterwards. Temperature and humidity alarms (and the on-board RGB status LED's alarm colors) are driven server-side from ThingsBoard, not by on-device thresholds. The status LED additionally shows local connection state (yellow) before ThingsBoard is reachable.
 
 Use Croatian for user-facing explanations unless the user asks otherwise. Keep answers practical and concise.
 
@@ -27,8 +27,8 @@ Each subfolder is an independent ESP-IDF project. Run ESP-IDF commands from the 
 `main/`:
 - `app_main.c` — creates a 1-slot sample queue and spawns three tasks: `vTaskShtc3` (sensors), `vTaskMqtt` (network/ThingsBoard), `vTaskLedRgb` (status LED).
 - `iot_sensors.c/.h` — SHTC3 (temp/humidity) + APDS-9960 (approximate ambient light) drivers and `vTaskShtc3`. Sample struct is `iot_sensor_sample_t { temperature, humidity, lux, lux_valid }`. Exposes `iot_sensors_set_sample_period(seconds)`. I2C pins come from Kconfig (`CONFIG_SHTC3_I2C_SDA_GPIO`, `CONFIG_SHTC3_I2C_SCL_GPIO`; defaults 8/9) on **both** projects.
-- `led_rgb.c/.h` — on-board WS2812 RGB status LED task `vTaskLedRgb` plus `led_rgb_set_temp_alarm(bool)` and `led_rgb_set_humidity_alarm(bool)`. Color shows the combined state: green = OK, red = temperature alarm, blue = humidity alarm, purple = both. The alarm states are pushed from ThingsBoard via the `led_alarm` (temperature) and `humidity_alarm` shared attributes; no threshold logic lives on the device. Uses the `espressif/led_strip` managed component (declared in `idf_component.yml`).
-- `mqtt_thingsboard.c/.h` — Wi-Fi up, NVS init, token acquisition, MQTT client, telemetry/attribute/RPC handling. Routes the `led_alarm` shared attribute to `led_rgb_set_temp_alarm()` and `humidity_alarm` to `led_rgb_set_humidity_alarm()`. Entry point `vTaskMqtt`.
+- `led_rgb.c/.h` — on-board WS2812 RGB status LED task `vTaskLedRgb`. Setters: connection state `led_rgb_set_wifi_connected(bool)` / `led_rgb_set_tb_connected(bool)`, and alarm state `led_rgb_set_temp_alarm(bool)` / `led_rgb_set_humidity_alarm(bool)`. The task polls these flags and picks a color by priority: **no Wi-Fi → blinking yellow**, **Wi-Fi up but no ThingsBoard → solid yellow**, otherwise the alarm display: green = OK, red = temperature alarm, blue = humidity alarm, purple = both. Connection state is set locally by the MQTT/network task; the alarm states are pushed from ThingsBoard via the `led_alarm` (temperature) and `humidity_alarm` shared attributes. No threshold logic lives on the device. Uses the `espressif/led_strip` managed component (declared in `idf_component.yml`).
+- `mqtt_thingsboard.c/.h` — Wi-Fi up, NVS init, token acquisition, MQTT client, telemetry/attribute/RPC handling. Routes the `led_alarm` shared attribute to `led_rgb_set_temp_alarm()` and `humidity_alarm` to `led_rgb_set_humidity_alarm()`, and drives the LED's connection state via `led_rgb_set_wifi_connected()` (IP/Wi-Fi events) and `led_rgb_set_tb_connected()` (MQTT connect/disconnect). Entry point `vTaskMqtt`.
 - `tb_provision.c/.h` — ThingsBoard device provisioning, NVS persistence. Public API: `tb_provision_get_token(buf, size)` and `tb_provision_clear_token()`.
 - `Kconfig.projbuild` — menuconfig options (see Menuconfig Checklist). This is the only file that differs between the two projects.
 - `idf_component.yml` — managed component manifest (includes `espressif/led_strip`).
@@ -91,12 +91,14 @@ The on-device RGB LED is a pure display of server state — there is **no** temp
 2. ThingsBoard rule chains reflect those alarms into the `led_alarm` (temperature) and `humidity_alarm` shared attributes (true on create, false on clear).
 3. The device receives `led_alarm` / `humidity_alarm` (on connect via the shared-attribute fetch, and on later pushes), calls `led_rgb_set_temp_alarm()` / `led_rgb_set_humidity_alarm()`, and the WS2812 shows the combined color: green (OK), red (temperature), blue (humidity), purple (both).
 
+**Connection state takes precedence over the alarm colors** (this part is local/on-device, not server-driven): while the device has no Wi-Fi the LED blinks yellow, and once Wi-Fi is up but ThingsBoard isn't connected (including during provisioning) it is solid yellow. Only after the telemetry MQTT connects does it show the green/red/blue/purple alarm display above. The MQTT task sets this via `led_rgb_set_wifi_connected()` (IP/Wi-Fi events) and `led_rgb_set_tb_connected()` (MQTT connect/disconnect).
+
 Changing `temperatureHighThreshold` for one Device/Customer therefore only affects that entity's alarm and its LED — never other OPGs.
 
 ## Sensors (both projects)
 
 - **SHTC3** (temp/humidity), I2C addr `0x70` on `I2C_NUM_0`, pins from Kconfig (`CONFIG_SHTC3_I2C_SDA_GPIO`/`SCL`, defaults 8/9). Cycle: wake → 20 ms delay → measure → read 6 bytes → CRC8 (poly 0x31, init 0xFF) on both halves → sleep. On `ESP_ERR_INVALID_RESPONSE`, retries once after 20 ms.
-- **APDS-9960** (ambient light), I2C addr `0x39`, **shares the SHTC3 bus** (`I2C_NUM_0`, same SDA/SCL) — the two distinct addresses coexist on one bus. The reported `lux` is an approximate, **uncalibrated** relative light level derived from the IR-compensated Clear channel and scaled by `APDS_LUX_SCALE` (tune in `iot_sensors.c`). It is optional: if APDS init or a read fails, `lux_valid` is false and temperature/humidity telemetry still flows without a `lux` field.
+- **APDS-9960** (ambient light), I2C addr `0x39`, **shares the SHTC3 bus** (`I2C_NUM_0`, same SDA/SCL) — the two distinct addresses coexist on one bus. The reported `lux` is an approximate, **uncalibrated** relative light level derived from the IR-compensated Clear channel and scaled by `APDS_LUX_SCALE` (tune in `iot_sensors.c`). **Saturation:** the channels top out near **1025 counts** at the configured 64x gain / max integration (not the textbook 65535); when Clear pins at full scale the IR compensation would collapse to a bogus 0, so the firmware instead reports the ceiling `APDS_LUX_MAX` (≈ 205) and logs `(saturated)`. At 64x gain, bright daylight sits at that ceiling — lower `APDS_AGAIN_REG` (0x03 → 0x01/0x00) for more high-light range at the cost of low-light sensitivity. It is optional: if APDS init or a read fails, `lux_valid` is false and temperature/humidity telemetry still flows without a `lux` field.
 
 ## Board Notes
 
@@ -149,7 +151,7 @@ For iPhone hotspot testing, ESP32 may require 2.4 GHz compatibility mode. On iPh
 ## Coding Guidelines
 
 - Prefer the existing ESP-IDF style and current project structure.
-- Keep sensor acquisition in its own FreeRTOS task; keep MQTT/network handling in its own task; keep the LED in its own task. The SHTC3 task (producer) and MQTT task (consumer) hand off via the existing 1-slot queue (`xQueueOverwrite` from the producer, drop-on-stale on the consumer). The LED task takes no queue — it polls the alarm flags set by `led_rgb_set_temp_alarm()` and `led_rgb_set_humidity_alarm()`.
+- Keep sensor acquisition in its own FreeRTOS task; keep MQTT/network handling in its own task; keep the LED in its own task. The SHTC3 task (producer) and MQTT task (consumer) hand off via the existing 1-slot queue (`xQueueOverwrite` from the producer, drop-on-stale on the consumer). The LED task takes no queue — it polls the connection + alarm flags set by `led_rgb_set_wifi_connected()`, `led_rgb_set_tb_connected()`, `led_rgb_set_temp_alarm()` and `led_rgb_set_humidity_alarm()`.
 - Don't add managed components when a small local routine suffices. The WS2812 is the accepted exception: it uses `espressif/led_strip`. JSON parsing for ThingsBoard payloads is done with hand-rolled helpers (`json_get_string_after_key`, `json_get_uint_after_key`, `json_get_bool_after_key`, `json_payload_contains`) and JSON building with `snprintf` + a tiny `json_escape_into` — match this style unless the payload genuinely needs cJSON.
 - Don't remove working ThingsBoard / SHTC3 / APDS-9960 / RGB-LED / provisioning behavior while modifying unrelated code.
 - Don't revert user changes unless explicitly asked.
@@ -175,12 +177,16 @@ ThingsBoard telemetry queued, ..., payload={"temperature":...,"humidity":...,"lu
 ThingsBoard telemetry published, msg_id=...
 led_alarm shared attribute = true        (when a temperature alarm is active)
 humidity_alarm shared attribute = true   (when a humidity alarm is active)
-status -> ALARM temperature (red) / ALARM humidity (blue) / ALARM temp+humidity (purple) / OK (green)
+status -> NO WIFI (yellow blink) -> NO THINGSBOARD (yellow) -> OK (green)   (typical boot sequence)
+status -> ALARM temperature (red) / ALARM humidity (blue) / ALARM temp+humidity (purple)
+ALS C=1025 R=502 G=333 B=303 -> lux~205.0 (saturated)   (very bright light pins the sensor)
 ```
 
 Diagnosis hints:
 - Hang before "MQTT connected to ThingsBoard": Wi-Fi credentials, hotspot compatibility, or AP reachability. Not a ThingsBoard problem.
 - `APDS-9960 init failed; lux telemetry disabled`: light sensor absent or miswired. Temperature/humidity still publish without a `lux` field — not fatal.
 - LED never changes color on a real over-temperature / over-humidity: check the **server side** (Device Profile alarms + the rule chains that set `led_alarm` / `humidity_alarm`), not the firmware — the device only mirrors those two shared attributes.
+- LED stuck **blinking yellow** = no Wi-Fi (SSID/password/AP reachability); **solid yellow** = Wi-Fi up but ThingsBoard not connected (broker URI/token/provisioning, or simply mid-provisioning). The green/red/blue/purple display only appears once the telemetry MQTT connects.
+- `lux` pinned at ~205 with `(saturated)` in the log: the scene is brighter than the sensor's range at the current gain (normal under a flashlight or direct daylight) — not a fault. Lower `APDS_AGAIN_REG` for more high-light range, or treat ~205 as "max".
 - Repeated `MQTT connection refused`: bad/expired token. After 3 in a row, the firmware will wipe NVS and re-provision automatically; otherwise check `TB_PROVISION_KEY`/`SECRET` and that the device profile in ThingsBoard accepts provisioning.
 - `Provisioning rejected by server (status=...)`: provisioning key/secret mismatch or device-profile policy rejection — verify in the ThingsBoard UI.

@@ -288,6 +288,22 @@ static void mqtt_handle_attribute_payload(const esp_mqtt_event_handle_t event, c
     }
 }
 
+// Tracks Wi-Fi link state for the status LED: blinking yellow until we have an
+// IP, solid yellow once associated (until ThingsBoard connects). example_connect
+// registers its own handlers; these coexist on the default event loop.
+static void wifi_status_event_handler(void *handler_args, esp_event_base_t base,
+                                      int32_t event_id, void *event_data)
+{
+    (void)handler_args;
+    (void)event_data;
+    if (base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        led_rgb_set_wifi_connected(true);
+    } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        led_rgb_set_wifi_connected(false);
+        led_rgb_set_tb_connected(false);
+    }
+}
+
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
 {
     ESP_LOGD(TAG, "Event dispatched from event loop base=%s, event_id=%" PRIi32, base, event_id);
@@ -296,6 +312,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     case MQTT_EVENT_CONNECTED:
         s_mqtt_connected = true;
         s_consecutive_auth_failures = 0;
+        led_rgb_set_tb_connected(true);
         ESP_LOGI(TAG, "MQTT connected to ThingsBoard");
         esp_mqtt_client_subscribe(s_mqtt_client, THINGSBOARD_RPC_REQUEST_TOPIC, 1);
         esp_mqtt_client_subscribe(s_mqtt_client, THINGSBOARD_ATTRIBUTES_TOPIC, 1);
@@ -305,6 +322,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         break;
     case MQTT_EVENT_DISCONNECTED:
         s_mqtt_connected = false;
+        led_rgb_set_tb_connected(false);
         ESP_LOGI(TAG, "MQTT disconnected");
         break;
     case MQTT_EVENT_SUBSCRIBED:
@@ -411,11 +429,17 @@ void vTaskMqtt(void *pvParameters)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                               &wifi_status_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                                               &wifi_status_event_handler, NULL));
+
     esp_err_t err = example_connect();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Network connection failed. Check Wi-Fi SSID/password in menuconfig.");
         vTaskDelete(NULL);
     }
+    led_rgb_set_wifi_connected(true);
 
     err = tb_provision_get_token(s_access_token, sizeof(s_access_token));
     if (err != ESP_OK) {
@@ -435,6 +459,7 @@ void vTaskMqtt(void *pvParameters)
             esp_mqtt_client_destroy(s_mqtt_client);
             s_mqtt_client = NULL;
             s_mqtt_connected = false;
+            led_rgb_set_tb_connected(false);
 
             esp_err_t clr_err = tb_provision_clear_token();
             if (clr_err != ESP_OK) {

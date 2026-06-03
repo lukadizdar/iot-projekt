@@ -14,23 +14,67 @@ static const char *LED_TAG = "led_rgb";
 
 #define LED_RGB_GPIO ((int)CONFIG_LED_RGB_GPIO)
 #define LED_RGB_BRIGHTNESS ((uint32_t)CONFIG_LED_RGB_BRIGHTNESS)
-#define LED_RGB_REFRESH_MS 200U
+#define LED_RGB_REFRESH_MS 100U
+#define LED_RGB_BLINK_HALF_MS 400U
 #define LED_RGB_RMT_RESOLUTION_HZ (10 * 1000 * 1000) // 10 MHz, 0.1 us/tick
 
-// Alarm states pushed from ThingsBoard (via the led_alarm and humidity_alarm
-// shared attributes). The LED task polls these flags; no threshold logic
-// lives on the device.
+// Connection and alarm state pushed from the MQTT/network task. The LED task
+// polls these flags; no threshold logic lives on the device.
+//   - Wi-Fi down                  -> blinking yellow
+//   - Wi-Fi up, ThingsBoard down  -> solid yellow
+//   - ThingsBoard up              -> alarm colors (green/red/blue/purple)
+static volatile bool s_wifi_connected;
+static volatile bool s_tb_connected;
 static volatile bool s_temp_alarm;
 static volatile bool s_humidity_alarm;
 
-void led_rgb_set_temp_alarm(bool on)
+void led_rgb_set_wifi_connected(bool on) { s_wifi_connected = on; }
+void led_rgb_set_tb_connected(bool on) { s_tb_connected = on; }
+void led_rgb_set_temp_alarm(bool on) { s_temp_alarm = on; }
+void led_rgb_set_humidity_alarm(bool on) { s_humidity_alarm = on; }
+
+// Logical LED states, in priority order. Used for change-detection logging and
+// to pick the displayed color.
+typedef enum {
+    LED_STATE_NO_WIFI,   // blinking yellow
+    LED_STATE_NO_TB,     // solid yellow
+    LED_STATE_OK,        // green
+    LED_STATE_TEMP,      // red
+    LED_STATE_HUMIDITY,  // blue
+    LED_STATE_BOTH,      // purple
+} led_state_t;
+
+static led_state_t led_compute_state(void)
 {
-    s_temp_alarm = on;
+    if (!s_wifi_connected) {
+        return LED_STATE_NO_WIFI;
+    }
+    if (!s_tb_connected) {
+        return LED_STATE_NO_TB;
+    }
+    if (s_temp_alarm && s_humidity_alarm) {
+        return LED_STATE_BOTH;
+    }
+    if (s_temp_alarm) {
+        return LED_STATE_TEMP;
+    }
+    if (s_humidity_alarm) {
+        return LED_STATE_HUMIDITY;
+    }
+    return LED_STATE_OK;
 }
 
-void led_rgb_set_humidity_alarm(bool on)
+static const char *led_state_name(led_state_t state)
 {
-    s_humidity_alarm = on;
+    switch (state) {
+    case LED_STATE_NO_WIFI:  return "NO WIFI (yellow blink)";
+    case LED_STATE_NO_TB:    return "NO THINGSBOARD (yellow)";
+    case LED_STATE_TEMP:     return "ALARM temperature (red)";
+    case LED_STATE_HUMIDITY: return "ALARM humidity (blue)";
+    case LED_STATE_BOTH:     return "ALARM temp+humidity (purple)";
+    case LED_STATE_OK:
+    default:                 return "OK (green)";
+    }
 }
 
 // Scales a 0-255 color channel down to the configured brightness so the
@@ -71,38 +115,62 @@ void vTaskLedRgb(void *pvParameters)
 
     ESP_LOGI(LED_TAG, "RGB status LED on GPIO%d (brightness %u/255)", LED_RGB_GPIO, (unsigned)LED_RGB_BRIGHTNESS);
 
-    bool last_temp = false;
-    bool last_humidity = false;
-    bool first = true;
+    int last_state = -1;
+    int last_r = -1, last_g = -1, last_b = -1;
+    bool blink_on = true;
+    TickType_t blink_last = xTaskGetTickCount();
     for (;;) {
-        bool temp = s_temp_alarm;
-        bool humidity = s_humidity_alarm;
-        if (first || temp != last_temp || humidity != last_humidity) {
-            // Combine the two alarm flags into a single color:
-            //   none -> green, temp -> red, humidity -> blue, both -> purple.
-            uint8_t r = 0, g = 0, b = 0;
-            const char *label;
-            if (temp && humidity) {
+        led_state_t state = led_compute_state();
+
+        // Drive the blink phase off elapsed time so it is independent of the
+        // poll period.
+        TickType_t now = xTaskGetTickCount();
+        if ((now - blink_last) >= pdMS_TO_TICKS(LED_RGB_BLINK_HALF_MS)) {
+            blink_on = !blink_on;
+            blink_last = now;
+        }
+
+        uint8_t r = 0, g = 0, b = 0;
+        switch (state) {
+        case LED_STATE_NO_WIFI: // blinking yellow
+            if (blink_on) {
                 r = led_scale(255);
-                b = led_scale(255); // purple
-                label = "ALARM temp+humidity (purple)";
-            } else if (temp) {
-                r = led_scale(255); // red
-                label = "ALARM temperature (red)";
-            } else if (humidity) {
-                b = led_scale(255); // blue
-                label = "ALARM humidity (blue)";
-            } else {
-                g = led_scale(255); // green
-                label = "OK (green)";
+                g = led_scale(255);
             }
+            break;
+        case LED_STATE_NO_TB: // solid yellow
+            r = led_scale(255);
+            g = led_scale(255);
+            break;
+        case LED_STATE_TEMP: // red
+            r = led_scale(255);
+            break;
+        case LED_STATE_HUMIDITY: // blue
+            b = led_scale(255);
+            break;
+        case LED_STATE_BOTH: // purple
+            r = led_scale(255);
+            b = led_scale(255);
+            break;
+        case LED_STATE_OK: // green
+        default:
+            g = led_scale(255);
+            break;
+        }
+
+        if ((int)state != last_state) {
+            ESP_LOGI(LED_TAG, "status -> %s", led_state_name(state));
+            last_state = (int)state;
+        }
+
+        if (r != last_r || g != last_g || b != last_b) {
             led_strip_set_pixel(strip, 0, r, g, b);
             led_strip_refresh(strip);
-            ESP_LOGI(LED_TAG, "status -> %s", label);
-            last_temp = temp;
-            last_humidity = humidity;
-            first = false;
+            last_r = r;
+            last_g = g;
+            last_b = b;
         }
+
         vTaskDelay(pdMS_TO_TICKS(LED_RGB_REFRESH_MS));
     }
 }

@@ -182,6 +182,15 @@ static const char *APDS_TAG = "apds9960";
  * read the raw 'C=' in the log, then set SCALE = desired_value / C. Off -> 0. */
 #define APDS_LUX_SCALE 0.20f
 
+/* Once the Clear channel pins at full scale, the IR compensation below collapses
+ * 'visible' to ~0 — reporting a bogus 0 lux under very bright light (e.g. a phone
+ * flashlight). Detect that and report the ceiling instead. APDS_ALS_FULL_SCALE is
+ * this module's observed 'C=' maximum (~1025 here at 64x/max integration; a textbook
+ * APDS-9960 at full integration reaches 65535 — set it to your module's ceiling). */
+#define APDS_ALS_FULL_SCALE 1025
+#define APDS_ALS_SAT_MARGIN 16
+#define APDS_LUX_MAX (APDS_LUX_SCALE * (float)APDS_ALS_FULL_SCALE)
+
 static esp_err_t apds_write_reg(i2c_master_dev_handle_t dev_handle, uint8_t reg, uint8_t value)
 {
     uint8_t data[2] = {reg, value};
@@ -244,23 +253,34 @@ static esp_err_t apds_read_lux(i2c_master_dev_handle_t dev_handle, float *lux)
     uint16_t green = (uint16_t)buf[4] | ((uint16_t)buf[5] << 8);
     uint16_t blue = (uint16_t)buf[6] | ((uint16_t)buf[7] << 8);
 
-    /* Estimate the IR component and subtract it from Clear so warm/incandescent
-     * light isn't over-counted, then scale to a relative light level. */
-    float ir = 0.0f;
-    int32_t rgb_sum = (int32_t)red + (int32_t)green + (int32_t)blue;
-    if (rgb_sum > (int32_t)clear) {
-        ir = (float)(rgb_sum - (int32_t)clear) / 2.0f;
-    }
+    bool saturated = (clear >= APDS_ALS_FULL_SCALE - APDS_ALS_SAT_MARGIN);
 
-    float visible = (float)clear - ir;
-    if (visible < 0.0f) {
-        visible = 0.0f;
-    }
+    float value;
+    if (saturated) {
+        /* Clear is pinned at full scale: the scene is brighter than the sensor can
+         * measure, and the IR estimate would drive 'visible' to ~0. Report the
+         * ceiling so very bright light reads high, not zero. */
+        value = APDS_LUX_MAX;
+    } else {
+        /* Estimate the IR component and subtract it from Clear so warm/incandescent
+         * light isn't over-counted, then scale to a relative light level. */
+        float ir = 0.0f;
+        int32_t rgb_sum = (int32_t)red + (int32_t)green + (int32_t)blue;
+        if (rgb_sum > (int32_t)clear) {
+            ir = (float)(rgb_sum - (int32_t)clear) / 2.0f;
+        }
 
-    float value = APDS_LUX_SCALE * visible;
+        float visible = (float)clear - ir;
+        if (visible < 0.0f) {
+            visible = 0.0f;
+        }
+
+        value = APDS_LUX_SCALE * visible;
+    }
 
     *lux = value;
-    ESP_LOGI(APDS_TAG, "ALS C=%u R=%u G=%u B=%u -> lux~%.1f", clear, red, green, blue, value);
+    ESP_LOGI(APDS_TAG, "ALS C=%u R=%u G=%u B=%u -> lux~%.1f%s", clear, red, green, blue, value,
+             saturated ? " (saturated)" : "");
     return ESP_OK;
 }
 
